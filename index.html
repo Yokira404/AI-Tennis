@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>AI网球</title>
+    <style>
+        :root { --bg: #16213e; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: linear-gradient(135deg, #1a1a3e, #16213e);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            height: 100vh; font-family: 'Comic Sans MS', 'PingFang SC', 'Microsoft YaHei', cursive, sans-serif;
+            color: #fff; user-select: none; overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            width: 560px; height: 780px;
+            border: 8px solid #f0c040;
+            border-radius: 30px;
+            box-shadow: 0 0 40px rgba(255,200,0,0.6), inset 0 0 20px rgba(0,0,0,0.5);
+            background: linear-gradient(180deg, #1a3a1a 0%, #2d5a2d 100%);
+            cursor: none; overflow: hidden;
+        }
+        canvas { display: block; width: 100%; height: 100%; image-rendering: auto; }
+        #info-bar {
+            position: absolute; bottom: 0; left: 0; right: 0; height: 36px;
+            background: linear-gradient(90deg, #ff9a56, #ffd166, #06d6a0);
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 0 15px;
+            font-size: 14px; color: #1a1a2e; 
+            letter-spacing: 1px; font-weight: bold;
+            border-top: 3px solid #fff; border-radius: 0 0 22px 22px;
+            pointer-events: none;
+        }
+        .info-left, .info-right { display: flex; align-items: center; gap: 12px; pointer-events: auto; }
+        .key-badge {
+            display: inline-block; background: #1a1a2e; color: #ffd166;
+            padding: 4px 12px; border-radius: 20px; font-size: 13px; margin: 0 2px;
+            box-shadow: 0 2px 0 rgba(0,0,0,0.3);
+        }
+        .key-badge.lmb { background: #e74c3c; color: #fff; }
+        .key-badge.rmb { background: #3498db; color: #fff; }
+        .key-badge.spc { background: #f39c12; color: #1a1a2e; }
+        #sound-btn {
+            background: #1a1a2e; color: #ffd166;
+            border: 2px solid #ffd166; border-radius: 20px;
+            padding: 4px 14px; font-size: 15px; cursor: pointer;
+            font-family: inherit; font-weight: bold;
+            transition: all 0.2s; pointer-events: auto;
+            letter-spacing: 1px;
+        }
+        #sound-btn:hover { background: #ffd166; color: #1a1a2e; }
+        #hint-text {
+            color: #1a1a2e; font-size: 11px;
+            max-width: 150px; text-align: right;
+            letter-spacing: 0.5px;
+        }
+    </style>
+</head>
+<body>
+<div id="game-container">
+    <canvas id="gameCanvas" width="320" height="480"></canvas>
+    <div id="info-bar">
+        <div class="info-left">
+            <span><span class="key-badge lmb">左键</span> 快球</span>
+            <span><span class="key-badge rmb">右键</span> 切削</span>
+            <span><span class="key-badge spc">空格</span> 扣杀</span>
+        </div>
+        <div class="info-right">
+            <span id="hint-text">🎵 点击开始游戏</span>
+            <button id="sound-btn" title="声音开关">🔊</button>
+        </div>
+    </div>
+</div>
+<script>
+    (function() {
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const W = 320, H = 480;
+        const soundBtn = document.getElementById('sound-btn');
+        const hintText = document.getElementById('hint-text');
+
+        // ========== 音频管理器 ==========
+        const AudioManager = {
+            ctx: null,
+            muted: false,
+            bgmInterval: null,
+            init() {
+                if (this.ctx) return;
+                try {
+                    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                } catch(e) { this.ctx = null; }
+            },
+            playTone(freq, duration, type='square', vol=0.08, delay=0) {
+                if (!this.ctx || this.muted) return;
+                const t = this.ctx.currentTime + delay;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = type;
+                osc.frequency.value = freq;
+                gain.gain.setValueAtTime(vol, t);
+                gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+                osc.connect(gain); gain.connect(this.ctx.destination);
+                osc.start(t); osc.stop(t + duration);
+            },
+            playNoise(duration, vol=0.06, delay=0) {
+                if (!this.ctx || this.muted) return;
+                const t = this.ctx.currentTime + delay;
+                const bufferSize = Math.floor(this.ctx.sampleRate * duration);
+                const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+                const data = buffer.getChannelData(0);
+                for (let i=0; i<bufferSize; i++) data[i] = Math.random()*2-1;
+                const source = this.ctx.createBufferSource();
+                source.buffer = buffer;
+                const gain = this.ctx.createGain();
+                gain.gain.setValueAtTime(vol, t);
+                gain.gain.exponentialRampToValueAtTime(0.001, t+duration);
+                source.connect(gain); gain.connect(this.ctx.destination);
+                source.start(t); source.stop(t+duration);
+            },
+            hit(type) {
+                if(type==='smash'){ this.playNoise(0.15,0.15); this.playTone(200,0.1,'triangle',0.1); }
+                else if(type==='slice'){ this.playNoise(0.08,0.05); this.playTone(300,0.06,'triangle',0.05); }
+                else { this.playNoise(0.1,0.07); this.playTone(400,0.08,'square',0.06); }
+            },
+            score() { this.playTone(523,0.15,'square',0.1); setTimeout(()=>this.playTone(659,0.2,'square',0.1),100); },
+            fault() { this.playTone(150,0.25,'triangle',0.12); this.playNoise(0.2,0.08); },
+            serve() { this.playTone(440,0.1,'square',0.06); this.playNoise(0.08,0.04,0.05); },
+            startBGM() {
+                if (!this.ctx || this.muted || this.bgmInterval) return;
+                this.bgmInterval = setInterval(() => {
+                    this.playTone(80,0.3,'triangle',0.02);
+                }, 800);
+            },
+            stopBGM() {
+                if (this.bgmInterval) { clearInterval(this.bgmInterval); this.bgmInterval = null; }
+            },
+            toggle() {
+                this.muted = !this.muted;
+                soundBtn.textContent = this.muted ? '🔇' : '🔊';
+                hintText.textContent = this.muted ? '🔇 声音已关闭' : '🔊 声音已开启';
+                if(this.muted) this.stopBGM(); else this.startBGM();
+            }
+        };
+
+        soundBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            AudioManager.init();
+            AudioManager.toggle();
+        });
+
+        function updateHint(msg) { if(msg) hintText.textContent = msg; }
+
+        const FIELD = {
+            left: 50, right: 270, top: 40, bottom: 440,
+            get width(){ return this.right - this.left; },
+            get height(){ return this.bottom - this.top; },
+            get centerX(){ return (this.left + this.right) / 2; },
+            get serviceLineTop(){ return this.top + this.height * 0.28; },
+            get serviceLineBottom(){ return this.bottom - this.height * 0.28; },
+            doubleLeft: 35, doubleRight: 285,
+            netY: 240,
+            playerBaseY: 434,
+            aiBaseY: 46,
+        };
+        const NET_Y = FIELD.netY;
+        const NET_HEIGHT = 1.2;
+        const PLAYER_HALF = { top: NET_Y + 8, bottom: FIELD.bottom - 4 };
+        const AI_HALF = { top: FIELD.top + 4, bottom: NET_Y - 8 };
+
+        const BALL_R = 3.5;
+        const PLAYER_R = 12, AI_R = 12;
+        const CATCH_RADIUS = 28;
+        const CATCH_SLICE_BONUS = 10;
+        const CATCH_SMASH_PENALTY = 0.55;
+        const SPD_NORMAL = 2.6;
+        const SPD_SLICE = 1.5;
+        const SPD_SMASH = 5.5;
+        const Z_NORMAL = 5.0, Z_SLICE = 2.5, Z_SMASH = 5.5;
+        const Z_SMASH_THRESHOLD = 2.8;
+        const Z_GRAVITY = 0.042, Z_BOUNCE_FACTOR = 0.52;
+        const AI_PREP_TIME = 1100, HIT_COOLDOWN = 190;
+        const GAMES_TO_WIN = 2;
+        const MAX_MOVE_SPEED = 6.5;
+        const POST_HIT_SLOW_DURATION = 22;
+        const POST_HIT_SLOW_FACTOR = 0.35;
+        const SERVE_DELAY_FRAMES = 60;
+
+        const STATE = { MENU:'menu', READY:'ready', PLAYING:'playing', SCORING:'scoring', GAMEOVER:'gameover' };
+        let gameState = STATE.MENU;
+        let server = 'player', serveSide = 'deuce';
+        let playerGames = 0, aiGames = 0;
+        let playerPoints = 0, aiPoints = 0;
+        let aiPrepTimer = 0, readyTimer = 0;
+        let artTexts = [], particles = [];
+        let skipNextServeSwitch = false;
+
+        let player = {
+            x: FIELD.centerX, y: FIELD.playerBaseY, radius: PLAYER_R,
+            lastHitTime:0, swingTimer:0, swingAngle:0, swingStartAngle:0,
+            facingRight:true, expression:'neutral', expressionTimer:0, moveSlowTimer:0
+        };
+        let ai = {
+            x: FIELD.centerX, y: FIELD.aiBaseY, radius: AI_R,
+            lastHitTime:0, swingTimer:0, swingAngle:0, swingStartAngle:0,
+            facingRight:true, difficulty:0.85, expression:'neutral', expressionTimer:0,
+            moveSlowTimer:0, recoveryTimer:0, targetX:FIELD.centerX, targetY:FIELD.aiBaseY
+        };
+        let ball = {
+            x: FIELD.centerX, y: NET_Y, vx:0, vy:0, z:0,
+            type:'normal', state:'idle', lastHitBy:null, bounceCount:0,
+            trail:[], squashTimer:0, canReturnServe:true, isServeReturn:false
+        };
+        let mouseX = FIELD.centerX, mouseY = PLAYER_HALF.top+70;
+        let mouseLeft=false, mouseRight=false, spaceDown=false;
+        let mouseLeftJust=false, mouseRightJust=false, spaceJust=false;
+        let mouseClickedThisFrame=false;
+        let prevBallY = NET_Y;
+
+        function clamp(min,val,max){ return Math.max(min,Math.min(max,val)); }
+        function spawnParticles(x,y,cnt,color,sp=3){ for(let i=0;i<cnt;i++) particles.push({x,y, vx:(Math.random()-0.5)*sp, vy:(Math.random()-0.5)*sp, life:10+Math.random()*18, maxLife:28, color, size:1+Math.random()*2.5}); }
+        function addArtText(text,x,y,color='#ffdd44',size=14){ artTexts.push({text,x,y,life:55,vy:-1.1,color,size}); }
+        function ptStr(p){ return p===0?'0':p===1?'15':p===2?'30':p>=3?'40':''; }
+        function getPtDisp(p1,p2){ if(p1>=3&&p2>=3){ if(p1===p2) return 'Deuce'; if(p1>p2) return 'AD-40'; else return '40-AD'; } return ptStr(p1)+'-'+ptStr(p2); }
+        function setExpr(e,expr,d=30){ e.expression=expr; e.expressionTimer=d; }
+
+        function awardPoint(scorer, reason){
+            if(gameState===STATE.SCORING||gameState===STATE.GAMEOVER) return;
+            if(scorer==='player') playerPoints++; else aiPoints++;
+            if(scorer==='player'&&playerPoints>=4&&playerPoints-aiPoints>=2) winGame('player');
+            else if(scorer==='ai'&&aiPoints>=4&&aiPoints-playerPoints>=2) winGame('ai');
+            gameState=STATE.SCORING;
+            const sx=scorer==='player'?player.x:ai.x, sy=(scorer==='player'?player.y:ai.y)-22;
+            addArtText(reason,sx,sy,scorer==='player'?'#ffdd44':'#ff9966',16);
+            setExpr(scorer==='player'?player:ai,'happy',35); setExpr(scorer==='player'?ai:player,'sad',35);
+            AudioManager.score(); updateHint(reason);
+        }
+        function winGame(winner){
+            if(winner==='player') playerGames++; else aiGames++;
+            playerPoints=0; aiPoints=0;
+            if(playerGames>=GAMES_TO_WIN||aiGames>=GAMES_TO_WIN){ gameState=STATE.GAMEOVER; AudioManager.stopBGM(); }
+            else { server=server==='player'?'ai':'player'; serveSide='deuce'; skipNextServeSwitch=true; addArtText(winner==='player'?'你赢得一局！':'AI赢得一局',W/2,H/2-10,'#f0c040',18); gameState=STATE.SCORING; }
+            setExpr(player,winner==='player'?'excited':'sad',45); setExpr(ai,winner==='ai'?'excited':'sad',45);
+        }
+        function resetAfterPoint(){
+            if(skipNextServeSwitch){ skipNextServeSwitch=false; } else { serveSide=serveSide==='deuce'?'ad':'deuce'; }
+            ball.state='idle'; ball.vx=0; ball.vy=0; ball.z=0; ball.trail=[]; ball.squashTimer=0;
+            ball.lastHitBy=null; ball.bounceCount=0; ball.canReturnServe=true; ball.isServeReturn=false;
+            player.lastHitTime=0; ai.lastHitTime=0; player.swingTimer=0; ai.swingTimer=0;
+            player.moveSlowTimer=0; ai.moveSlowTimer=0; ai.recoveryTimer=0;
+            particles=[]; resetPositionsForServe();
+            gameState=STATE.READY; aiPrepTimer=0; readyTimer=SERVE_DELAY_FRAMES;
+            setExpr(player,'focused',25); setExpr(ai,'focused',25);
+            updateHint('准备发球...');
+        }
+        function getPDX(){ return FIELD.centerX+45; } function getPAX(){ return FIELD.centerX-45; }
+        function getADX(){ return FIELD.centerX-45; } function getAAX(){ return FIELD.centerX+45; }
+        function resetPositionsForServe(){
+            if(server==='player'){
+                player.x=serveSide==='deuce'?getPDX():getPAX(); player.y=FIELD.playerBaseY; player.facingRight=player.x<FIELD.centerX;
+                ai.x=serveSide==='deuce'?getADX():getAAX(); ai.y=FIELD.aiBaseY; ai.facingRight=ai.x>FIELD.centerX;
+            } else {
+                ai.x=serveSide==='deuce'?getADX():getAAX(); ai.y=FIELD.aiBaseY; ai.facingRight=ai.x>FIELD.centerX;
+                player.x=serveSide==='deuce'?getPDX():getPAX(); player.y=FIELD.playerBaseY; player.facingRight=player.x<FIELD.centerX;
+            }
+            ai.targetX=FIELD.centerX; ai.targetY=FIELD.aiBaseY;
+            ball.state='idle'; ball.vx=0; ball.vy=0; ball.z=0; ball.type='normal';
+            ball.lastHitBy=null; ball.bounceCount=0; ball.trail=[]; ball.squashTimer=0; ball.canReturnServe=true; ball.isServeReturn=false;
+            if(server==='player'){ ball.x=player.x; ball.y=player.y-12; } else { ball.x=ai.x; ball.y=ai.y+12; }
+            player.lastHitTime=0; ai.lastHitTime=0; player.swingTimer=0; ai.swingTimer=0;
+            player.swingStartAngle=0; ai.swingStartAngle=0; player.moveSlowTimer=0; ai.moveSlowTimer=0; ai.recoveryTimer=0;
+            prevBallY=NET_Y;
+        }
+        function doServe(hitter){
+            ball.state='flying'; ball.lastHitBy=hitter; ball.type='normal'; ball.z=Z_NORMAL; ball.bounceCount=0; ball.trail=[]; ball.squashTimer=0; ball.canReturnServe=false; ball.isServeReturn=false;
+            let tX,tY;
+            if(hitter==='player'){
+                ball.x=player.x; ball.y=player.y-11;
+                const cmx=clamp(FIELD.left+22,mouseX,FIELD.right-22), cmy=clamp(FIELD.top+10,mouseY,NET_Y-12);
+                tX=serveSide==='deuce'?clamp(FIELD.left+16,cmx,FIELD.centerX-8):clamp(FIELD.centerX+8,cmx,FIELD.right-16);
+                tY=clamp(FIELD.top+10,cmy,FIELD.serviceLineTop+10);
+            } else {
+                ball.x=ai.x; ball.y=ai.y+11;
+                tX=serveSide==='deuce'?FIELD.centerX+44+(Math.random()-0.5)*50:FIELD.centerX-44+(Math.random()-0.5)*50;
+                tX=clamp(FIELD.left+16,tX,FIELD.right-16); tY=FIELD.serviceLineBottom+(Math.random()-0.5)*16;
+                tY=clamp(FIELD.serviceLineBottom-6,tY,FIELD.bottom-8);
+            }
+            const ang=Math.atan2(tY-ball.y,tX-ball.x);
+            ball.vx=Math.cos(ang)*SPD_NORMAL; ball.vy=Math.sin(ang)*SPD_NORMAL;
+            prevBallY=ball.y; spawnParticles(ball.x,ball.y,8,'#ffdd44',4);
+            if(hitter==='player') trigSw(player,ball.vx,ball.vy); else trigSw(ai,ball.vx,ball.vy);
+            gameState=STATE.PLAYING; setExpr(hitter==='player'?player:ai,'focused',20);
+            AudioManager.serve(); updateHint('比赛进行中...');
+        }
+        function trigSw(e,vx,vy){ e.swingTimer=12; e.swingAngle=Math.atan2(vy,vx); e.swingStartAngle=e.swingAngle+(e.facingRight?-2.2:2.2); }
+
+        function update(dt){
+            const tick=Math.min(dt/16.67,2.5);
+            for(let i=particles.length-1;i>=0;i--){ let p=particles[i]; p.x+=p.vx*tick; p.y+=p.vy*tick; p.life-=tick; if(p.life<=0) particles.splice(i,1); }
+            for(let i=artTexts.length-1;i>=0;i--){ let a=artTexts[i]; a.y+=a.vy*tick; a.life-=tick; if(a.life<=0) artTexts.splice(i,1); }
+            if(ball.squashTimer>0) ball.squashTimer-=tick;
+            if(player.expressionTimer>0){ player.expressionTimer-=tick; if(player.expressionTimer<=0) player.expression='neutral'; }
+            if(ai.expressionTimer>0){ ai.expressionTimer-=tick; if(ai.expressionTimer<=0) ai.expression='neutral'; }
+            if(player.moveSlowTimer>0) player.moveSlowTimer-=tick;
+            if(ai.moveSlowTimer>0) ai.moveSlowTimer-=tick;
+            if(ai.recoveryTimer>0) ai.recoveryTimer-=tick;
+
+            if(gameState===STATE.MENU||gameState===STATE.GAMEOVER){ updatePlMov(tick); updateAiMov(tick); return; }
+            if(gameState===STATE.SCORING){ updatePlMov(tick); updateAiMov(tick); if(mouseClickedThisFrame){ if(playerGames>=GAMES_TO_WIN||aiGames>=GAMES_TO_WIN) gameState=STATE.GAMEOVER; else resetAfterPoint(); } mouseLeftJust=false; mouseRightJust=false; spaceJust=false; mouseClickedThisFrame=false; return; }
+            if(gameState===STATE.READY){ if(readyTimer>0){ readyTimer-=tick; updatePlMov(tick); updateAiMov(tick); if(readyTimer>0){ mouseLeftJust=false; mouseRightJust=false; spaceJust=false; mouseClickedThisFrame=false; return; } } updatePlMov(tick); updateAiMov(tick); if(server==='player'&&mouseLeftJust){ doServe('player'); } if(server==='ai'){ aiPrepTimer+=dt; if(aiPrepTimer>=AI_PREP_TIME){ doServe('ai'); aiPrepTimer=0; } } mouseLeftJust=false; mouseRightJust=false; spaceJust=false; mouseClickedThisFrame=false; return; }
+            if(gameState===STATE.PLAYING){ prevBallY=ball.y; updatePlMov(tick); updateAiMov(tick); updateBall(tick); checkDirectOut(); if(ball.state!=='flying'){ mouseLeftJust=false; mouseRightJust=false; spaceJust=false; mouseClickedThisFrame=false; return; } checkPlHit(); checkAiHit(); checkNetHit(); }
+            mouseLeftJust=false; mouseRightJust=false; spaceJust=false; mouseClickedThisFrame=false;
+        }
+
+        function mvChar(e,tx,ty,tick,sp=0.45,sl=1.0){ let dx=tx-e.x,dy=ty-e.y,dist=Math.hypot(dx,dy); if(dist<0.3) return; let es=MAX_MOVE_SPEED*sp*sl, ms=es*tick; if(dist>ms){ let r=ms/dist; e.x+=dx*r; e.y+=dy*r; } else { e.x=tx; e.y=ty; } }
+        function updatePlMov(tick){ let tx=clamp(FIELD.left+PLAYER_R,mouseX,FIELD.right-PLAYER_R), ty=clamp(PLAYER_HALF.top,mouseY,PLAYER_HALF.bottom); if(gameState===STATE.READY){ ty=FIELD.playerBaseY; const bx=serveSide==='deuce'?getPDX():getPAX(); tx=clamp(bx-35,mouseX,bx+35); } let sl=player.moveSlowTimer>0?POST_HIT_SLOW_FACTOR:1.0; mvChar(player,tx,ty,tick,1.0,sl); player.x=clamp(FIELD.left+PLAYER_R,player.x,FIELD.right-PLAYER_R); player.y=clamp(PLAYER_HALF.top,player.y,PLAYER_HALF.bottom); if(player.swingTimer>0) player.swingTimer-=tick; if(Math.abs(player.x-mouseX)>2) player.facingRight=mouseX>player.x; }
+        function updateAiMov(tick){ if(gameState===STATE.READY&&server==='ai') return; let rx=ai.x,ry=ai.y; if(gameState===STATE.READY){ ry=FIELD.aiBaseY; const bx=serveSide==='deuce'?getADX():getAAX(); rx=clamp(FIELD.left+AI_R,bx,FIELD.right-AI_R); } else if(ball.state==='flying'&&ball.lastHitBy==='player'){ let px=ball.x,py=ball.y,pz=ball.z,vx=ball.vx,vy=ball.vy,st=0; while(pz>0.05&&st<40){ px+=vx; py+=vy; pz-=Z_GRAVITY; st++; } px=clamp(FIELD.left+AI_R,px,FIELD.right-AI_R); py=clamp(AI_HALF.top+15,py,AI_HALF.bottom); rx=px; ry=py; } else if(ball.state==='idle'||(ball.state==='flying'&&ball.lastHitBy==='ai')){ if(ball.state==='flying'&&ball.lastHitBy==='ai'){ const d=ball.vx>0?1:-1; rx=FIELD.centerX+d*30; } else rx=FIELD.centerX; ry=AI_HALF.bottom-35; } if(ai.recoveryTimer>0){ rx=ai.x; ry=ai.y; } ai.targetX+=(rx-ai.targetX)*0.18; ai.targetY+=(ry-ai.targetY)*0.18; let sl=ai.moveSlowTimer>0?POST_HIT_SLOW_FACTOR:1.0; let ef=ball.canReturnServe?0.75:0.85; mvChar(ai,ai.targetX,ai.targetY,tick,ef,sl); ai.x=clamp(FIELD.left+AI_R,ai.x,FIELD.right-AI_R); ai.y=clamp(AI_HALF.top,ai.y,AI_HALF.bottom); if(ai.swingTimer>0) ai.swingTimer-=tick; ai.facingRight=ai.x<FIELD.centerX; }
+
+        function checkDirectOut(){ if(ball.state!=='flying') return; if(ball.bounceCount>0) return; if(ball.x<FIELD.left-10||ball.x>FIELD.right+10){ awardPoint(ball.lastHitBy==='player'?'ai':'player','出界'); AudioManager.fault(); return; } if(ball.lastHitBy==='player'&&ball.y<FIELD.top-8){ awardPoint('ai',ball.isServeReturn?'接发球出底线':'出界'); AudioManager.fault(); return; } if(ball.lastHitBy==='ai'&&ball.y>FIELD.bottom+8){ awardPoint('player',ball.isServeReturn?'接发球出底线':'出界'); AudioManager.fault(); return; } }
+        function updateBall(tick){ if(ball.state!=='flying') return; ball.x+=ball.vx*tick; ball.y+=ball.vy*tick; ball.z-=Z_GRAVITY*tick; if(ball.z<0) ball.z=0; ball.trail.push({x:ball.x,y:ball.y,z:ball.z}); if(ball.trail.length>16) ball.trail.shift(); if(ball.bounceCount>=1){ const iU=ball.y<NET_Y,iL=ball.y>NET_Y; const rH=(ball.lastHitBy==='player'&&iU)||(ball.lastHitBy==='ai'&&iL); if(rH&&(ball.y<FIELD.top-25||ball.y>FIELD.bottom+25)){ const ls=ball.lastHitBy==='player'?'ai':'player'; awardPoint(ls==='player'?'ai':'player',ls==='player'?'你未接到':'AI未接到'); AudioManager.fault(); return; } } if(ball.z<=0.06&&ball.state==='flying'){ const iB=ball.x>=FIELD.left&&ball.x<=FIELD.right&&ball.y>=FIELD.top&&ball.y<=FIELD.bottom; const iU=ball.y<NET_Y,iL=ball.y>NET_Y; const iH=(ball.lastHitBy==='player'&&iL)||(ball.lastHitBy==='ai'&&iU); if(iH){ const ls=ball.lastHitBy; awardPoint(ls==='player'?'ai':'player',ls==='player'?'下网失误':'AI下网'); AudioManager.fault(); return; } const iR=(ball.lastHitBy==='player'&&iU)||(ball.lastHitBy==='ai'&&iL); if(iR){ if(!iB){ if(ball.bounceCount>=1){ const ls=ball.lastHitBy==='player'?'ai':'player'; awardPoint(ls==='player'?'ai':'player',ls==='player'?'失分':'AI失分'); AudioManager.fault(); } else { const ls=ball.lastHitBy; awardPoint(ls==='player'?'ai':'player',ls==='player'?'出界':'AI出界'); AudioManager.fault(); } return; } if(ball.bounceCount>=1){ const ls=ball.lastHitBy==='player'?'ai':'player'; awardPoint(ls==='player'?'ai':'player',ls==='player'?'你未接到':'AI未接到'); AudioManager.fault(); return; } else { ball.bounceCount++; ball.canReturnServe=true; const bZ=ball.type==='smash'?Z_SMASH:ball.type==='slice'?Z_SLICE:Z_NORMAL; ball.z=bZ*Z_BOUNCE_FACTOR; ball.vx*=0.84; ball.vy*=0.84; ball.squashTimer=8; spawnParticles(ball.x,ball.y,6,'#ccc',5); } } } }
+        function checkNetHit(){ if(ball.state!=='flying') return; if((prevBallY<NET_Y&&ball.y>=NET_Y)||(prevBallY>NET_Y&&ball.y<=NET_Y)){ if(ball.z<NET_HEIGHT&&ball.x>FIELD.left-2&&ball.x<FIELD.right+2){ const ls=ball.lastHitBy==='player'?'ai':'player'; awardPoint(ls,'触网'); AudioManager.fault(); } } }
+        function isBallInFront(e,b){ if(e===player) return b.y<player.y-3&&b.y>NET_Y+5; else return b.y>ai.y+3&&b.y<NET_Y-5; }
+
+        function checkPlHit(){ if(ball.state!=='flying'||ball.lastHitBy==='player'||ball.y<NET_Y+3) return; if(!ball.canReturnServe) return; if(!isBallInFront(player,ball)) return; const now=performance.now(); if(now-player.lastHitTime<HIT_COOLDOWN) return; const dist=Math.hypot(ball.x-player.x,ball.y-player.y); let cr=CATCH_RADIUS; if(ball.type==='smash') cr*=CATCH_SMASH_PENALTY; if(ball.type==='slice') cr+=CATCH_SLICE_BONUS; if(dist<cr+PLAYER_R&&ball.z>0.08){ let ht=null; if(mouseLeft||mouseLeftJust) ht='normal'; if(mouseRight||mouseRightJust) ht='slice'; if(spaceDown||spaceJust){ if(ball.z>=Z_SMASH_THRESHOLD) ht='smash'; else { player.lastHitTime=now+380; spawnParticles(player.x,player.y,15,'#ff3333',8); AudioManager.fault(); return; } } if(ht){ if(!ball.canReturnServe&&ball.bounceCount===0) ball.isServeReturn=true; else ball.isServeReturn=false; performHit('player',ht); player.lastHitTime=now; player.moveSlowTimer=POST_HIT_SLOW_DURATION; setExpr(player,ht==='smash'?'excited':'focused',15); AudioManager.hit(ht); } } }
+        function checkAiHit(){ if(ball.state!=='flying'||ball.lastHitBy==='ai'||ball.y>NET_Y-3) return; if(!ball.canReturnServe) return; if(!isBallInFront(ai,ball)) return; const predOut=ball.bounceCount===0&&ball.z>0.5&&(ball.x<FIELD.left-5||ball.x>FIELD.right+5||(ball.lastHitBy==='player'&&ball.y<FIELD.top-5)||(ball.lastHitBy==='ai'&&ball.y>FIELD.bottom+5)); if(predOut) return; const now=performance.now(); if(now-ai.lastHitTime<HIT_COOLDOWN) return; const dist=Math.hypot(ball.x-ai.x,ball.y-ai.y); let cr=CATCH_RADIUS; if(ball.type==='smash') cr*=CATCH_SMASH_PENALTY; if(ball.type==='slice') cr+=CATCH_SLICE_BONUS; if(ball.isServeReturn) cr+=8; if(dist<cr+AI_R&&ball.z>0.08){ const chance=ball.type==='smash'?ai.difficulty*0.55:ai.difficulty; if(Math.random()<chance){ let ht='normal'; const dtn=ai.y-NET_Y; const isClose=dtn<30; const isHigh=ball.z>Z_SLICE*1.1; if(ball.type==='slice'&&isHigh&&dtn<60) ht='slice'; else if(isClose&&isHigh) ht=Math.random()<0.6?'slice':'normal'; if(ball.z>=Z_SMASH_THRESHOLD&&Math.random()<0.15) ht='smash'; if(!ball.canReturnServe&&ball.bounceCount===0) ball.isServeReturn=true; else ball.isServeReturn=false; performHit('ai',ht); ai.lastHitTime=now; ai.moveSlowTimer=POST_HIT_SLOW_DURATION; ai.recoveryTimer=15; setExpr(ai,ht==='smash'?'excited':'focused',15); AudioManager.hit(ht); } else { ai.lastHitTime=now+220; } } }
+
+        function performHit(hitter,type,aiErr=false){
+            ball.lastHitBy=hitter; ball.type=type; ball.state='flying'; ball.bounceCount=0; ball.trail=[]; ball.squashTimer=0; prevBallY=ball.y;
+            let tX,tY;
+            if(hitter==='player'){ const cmx=clamp(FIELD.left+22,mouseX,FIELD.right-22), cmy=clamp(FIELD.top+10,mouseY,NET_Y-10); tX=cmx; tY=cmy; }
+            else { if(aiErr){ tX=Math.random()<0.5?FIELD.left-20:FIELD.right+20; tY=NET_Y+40; } else { const isRspSlice=ball.type==='slice'&&hitter==='ai'; if(isRspSlice){ tX=FIELD.centerX+(Math.random()-0.5)*50; tY=FIELD.bottom-20; } else { const safe=Math.random()<0.7; if(safe){ tX=FIELD.centerX+(Math.random()-0.5)*80; tY=FIELD.bottom-25; } else { tX=FIELD.left+35+Math.random()*(FIELD.width-70); tY=NET_Y+30+Math.random()*60; } } tX=clamp(FIELD.left+20,tX,FIELD.right-20); tY=clamp(NET_Y+10,tY,FIELD.bottom-10); } }
+            const ang=Math.atan2(tY-ball.y,tX-ball.x); let sp=SPD_NORMAL; if(type==='slice') sp=SPD_SLICE; if(type==='smash') sp=SPD_SMASH;
+            ball.vx=Math.cos(ang)*sp; ball.vy=Math.sin(ang)*sp;
+            if(type==='normal') ball.z=Z_NORMAL; if(type==='slice') ball.z=Z_SLICE; if(type==='smash') ball.z=Z_SMASH;
+            const pc=type==='smash'?'#ff3333':type==='slice'?'#55aaff':'#ffcc33'; spawnParticles(ball.x,ball.y,type==='smash'?14:6,pc,type==='smash'?8:4);
+            if(hitter==='player') trigSw(player,ball.vx,ball.vy); else trigSw(ai,ball.vx,ball.vy);
+        }
+
+        function drawPixelRect(x,y,w,h,c){ ctx.fillStyle=c; ctx.fillRect(Math.floor(x),Math.floor(y),Math.ceil(w),Math.ceil(h)); }
+        function drawPixelCircle(cx,cy,r,c){ ctx.fillStyle=c; ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.fill(); }
+        function drawRacket(bx,by,ang,prog,isSw,stAng){ ctx.save(); let rAng; if(isSw&&prog<1){ const t=Math.min(1,prog*1.4); const e=t<0.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2; rAng=stAng+(ang-stAng)*e; } else rAng=ang; const gl=5,hw=6,hh=8; const gex=bx+Math.cos(rAng)*gl, gey=by+Math.sin(rAng)*gl; const hcx=bx+Math.cos(rAng)*(gl+hh*0.45), hcy=by+Math.sin(rAng)*(gl+hh*0.45); ctx.strokeStyle='#6B3A20'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(bx,by); ctx.lineTo(gex,gey); ctx.stroke(); ctx.strokeStyle='#8B5A2B'; ctx.lineWidth=2.5; ctx.beginPath(); ctx.moveTo(bx,by); ctx.lineTo(gex,gey); ctx.stroke(); ctx.fillStyle='#f5d060'; ctx.beginPath(); ctx.ellipse(hcx,hcy,hw,hh*0.55,rAng,0,Math.PI*2); ctx.fill(); ctx.strokeStyle='#c4a030'; ctx.lineWidth=1.8; ctx.stroke(); ctx.strokeStyle='#e8c840'; ctx.lineWidth=0.6; for(let i=-1;i<=1;i++){ const sx=hcx+Math.cos(rAng+Math.PI/2)*i*hw*0.5, sy=hcy+Math.sin(rAng+Math.PI/2)*i*hw*0.5; const ex=hcx-Math.cos(rAng+Math.PI/2)*i*hw*0.5, ey=hcy-Math.sin(rAng+Math.PI/2)*i*hw*0.5; ctx.beginPath(); ctx.moveTo(sx,sy); ctx.lineTo(ex,ey); ctx.stroke(); } ctx.fillStyle='rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.arc(hcx-1,hcy-1.5,hw*0.35,0,Math.PI*2); ctx.fill(); ctx.restore(); }
+
+        function drawChar(x,y,r,bc,swT,swA,swSA,fr,expr){ ctx.save(); drawPixelCircle(x,y+1,r,'rgba(0,0,0,0.4)'); ctx.fillStyle=bc; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill(); ctx.fillStyle='rgba(255,255,255,0.3)'; ctx.beginPath(); ctx.arc(x-r*0.25,y-r*0.3,r*0.35,0,Math.PI*2); ctx.fill(); const eox=fr?r*0.2:-r*0.2, ey=y-r*0.2; drawPixelCircle(x-r*0.25+eox,ey,r*0.28,'#fff'); drawPixelCircle(x+r*0.2+eox,ey,r*0.28,'#fff'); const pox=fr?r*0.08:-r*0.08; drawPixelCircle(x-r*0.25+eox+pox,ey,r*0.14,'#111'); drawPixelCircle(x+r*0.2+eox+pox,ey,r*0.14,'#111'); const my=y+r*0.25; ctx.strokeStyle='#222'; ctx.lineWidth=1.8; ctx.lineCap='round'; ctx.fillStyle='#222'; ctx.beginPath(); switch(expr){ case 'happy': ctx.arc(x,my,r*0.35,0.2,Math.PI-0.2); ctx.stroke(); break; case 'sad': ctx.arc(x,my+r*0.3,r*0.35,-0.2-Math.PI/2,Math.PI/2+0.2); ctx.stroke(); break; case 'excited': ctx.arc(x,my,r*0.28,0,Math.PI*2); ctx.fill(); ctx.fillStyle='#e74c3c'; ctx.beginPath(); ctx.arc(x,my,r*0.16,0,Math.PI*2); ctx.fill(); break; case 'focused': ctx.moveTo(x-r*0.22,my); ctx.lineTo(x+r*0.22,my); ctx.lineWidth=2.2; ctx.stroke(); break; default: ctx.moveTo(x-r*0.18,my); ctx.lineTo(x+r*0.18,my); ctx.lineWidth=1.6; ctx.stroke(); } const isSw=swT>0; const dA=(y<NET_Y)?Math.PI*0.35:-Math.PI*0.35; const rbx=x+Math.cos(dA)*r*0.85, rby=y+Math.sin(dA)*r*0.85; const prog=isSw?1-(swT/12):0; const cA=isSw?swA:dA; const sA=isSw?swSA:dA; drawRacket(rbx,rby,cA,prog,isSw,sA); ctx.restore(); }
+
+        function render(){ ctx.clearRect(0,0,W,H); ctx.fillStyle='#1a361a'; ctx.fillRect(0,0,W,H); ctx.fillStyle='rgba(255,255,255,0.1)'; drawPixelCircle(60,20,15,'rgba(255,255,255,0.15)'); drawPixelCircle(75,15,12,'rgba(255,255,255,0.15)'); drawPixelCircle(250,30,18,'rgba(255,255,255,0.12)'); ctx.fillStyle='#234023'; ctx.fillRect(FIELD.doubleLeft-4,FIELD.top-4,FIELD.doubleRight-FIELD.doubleLeft+8,FIELD.height+8); ctx.save(); ctx.strokeStyle='rgba(255,255,255,0.35)'; ctx.lineWidth=1; ctx.setLineDash([5,5]); ctx.strokeRect(FIELD.doubleLeft,FIELD.top,FIELD.doubleRight-FIELD.doubleLeft,FIELD.height); ctx.restore(); const grad=ctx.createLinearGradient(0,FIELD.top,0,FIELD.bottom); grad.addColorStop(0,'#3a6e3a'); grad.addColorStop(0.25,'#4a8a4a'); grad.addColorStop(0.48,'#4d904d'); grad.addColorStop(0.5,'#3d723d'); grad.addColorStop(0.52,'#4d904d'); grad.addColorStop(0.75,'#4a8a4a'); grad.addColorStop(1,'#3a6e3a'); ctx.fillStyle=grad; ctx.fillRect(FIELD.left,FIELD.top,FIELD.width,FIELD.height); ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.strokeRect(FIELD.left,FIELD.top,FIELD.width,FIELD.height); ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(FIELD.left,FIELD.serviceLineTop); ctx.lineTo(FIELD.right,FIELD.serviceLineTop); ctx.stroke(); ctx.beginPath(); ctx.moveTo(FIELD.left,FIELD.serviceLineBottom); ctx.lineTo(FIELD.right,FIELD.serviceLineBottom); ctx.stroke(); ctx.beginPath(); ctx.moveTo(FIELD.centerX,NET_Y); ctx.lineTo(FIELD.centerX,FIELD.serviceLineTop); ctx.stroke(); ctx.beginPath(); ctx.moveTo(FIELD.centerX,NET_Y); ctx.lineTo(FIELD.centerX,FIELD.serviceLineBottom); ctx.stroke(); if(gameState===STATE.READY||gameState===STATE.PLAYING){ const bw=FIELD.centerX-FIELD.left; if(server==='player'){ const l=serveSide==='deuce'?FIELD.left:FIELD.centerX; ctx.fillStyle='rgba(255,255,180,0.16)'; ctx.fillRect(l,FIELD.serviceLineTop,bw,NET_Y-FIELD.serviceLineTop); } else { const l=serveSide==='deuce'?FIELD.left:FIELD.centerX; ctx.fillStyle='rgba(255,200,150,0.16)'; ctx.fillRect(l,NET_Y,bw,FIELD.serviceLineBottom-NET_Y); } } drawPixelRect(FIELD.left-8,NET_Y-3,8,8,'#777'); drawPixelRect(FIELD.right,NET_Y-3,8,8,'#777'); ctx.fillStyle='#999'; ctx.fillRect(FIELD.left,NET_Y-2,FIELD.width,5); ctx.fillStyle='#bbb'; for(let i=FIELD.left;i<FIELD.right;i+=5) ctx.fillRect(i,NET_Y-1,3,3);
+
+        if(ball.state==='flying'&&ball.trail.length>1){ for(let i=0;i<ball.trail.length-1;i++){ const t=ball.trail[i]; const alpha=(i/ball.trail.length)*0.5; const dy=t.y-t.z*5.5; ctx.fillStyle=`rgba(255,210,60,${alpha})`; drawPixelCircle(t.x,dy,BALL_R*0.7,ctx.fillStyle); } } if(ball.state==='flying'){ ctx.fillStyle='rgba(0,0,0,0.5)'; const ss=ball.squashTimer>0?1.4:1.0; drawPixelCircle(ball.x,ball.y,BALL_R*ss+1,'rgba(0,0,0,0.5)'); const dy=ball.y-ball.z*5.5; let bc=ball.type==='smash'?'#ff3030':ball.type==='slice'?'#55aaff':'#ffdd44'; const sf=ball.squashTimer>0?0.6:1.0; if(sf<1){ ctx.fillStyle=bc; ctx.beginPath(); ctx.ellipse(ball.x,dy,BALL_R*1.3,BALL_R*sf,0,0,Math.PI*2); ctx.fill(); } else drawPixelCircle(ball.x,dy,BALL_R,bc); ctx.fillStyle='#fff'; ctx.fillRect(Math.floor(ball.x-1.5),Math.floor(dy-2.2),3,3); } else if(ball.state==='idle'){ const bx=server==='player'?player.x:ai.x; const by=server==='player'?player.y-13:ai.y+13; drawPixelCircle(bx,by,BALL_R,'#ffdd44'); }
+
+        drawChar(ai.x,ai.y,AI_R,'#e74c3c',ai.swingTimer,ai.swingAngle,ai.swingStartAngle,ai.facingRight,ai.expression); drawChar(player.x,player.y,PLAYER_R,'#3498db',player.swingTimer,player.swingAngle,player.swingStartAngle,player.facingRight,player.expression);
+        if(ball.state==='flying'&&ball.lastHitBy==='ai'&&ball.y>NET_Y+3){ let cr=CATCH_RADIUS; if(ball.type==='smash')cr*=CATCH_SMASH_PENALTY; if(ball.type==='slice')cr+=CATCH_SLICE_BONUS; ctx.strokeStyle='rgba(255,255,255,0.2)'; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(player.x,player.y,cr,0,Math.PI*2); ctx.stroke(); } for(const p of particles){ const alpha=p.life/p.maxLife; ctx.fillStyle=p.color.startsWith('#')?`rgba(${parseInt(p.color.slice(1,3),16)},${parseInt(p.color.slice(3,5),16)},${parseInt(p.color.slice(5,7),16)},${alpha})`:p.color; drawPixelRect(p.x-p.size/2,p.y-p.size/2,p.size,p.size,ctx.fillStyle); } for(const a of artTexts){ const alpha=a.life/55; ctx.font=`bold ${a.size||14}px "Comic Sans MS","Verdana",sans-serif`; ctx.shadowColor='#000'; ctx.shadowBlur=4; if(a.color.startsWith('#')){ const r=parseInt(a.color.slice(1,3),16),g=parseInt(a.color.slice(3,5),16),b=parseInt(a.color.slice(5,7),16); ctx.fillStyle=`rgba(${r},${g},${b},${alpha})`; } else ctx.fillStyle=a.color; ctx.textAlign='center'; ctx.fillText(a.text,a.x,a.y); ctx.shadowBlur=0; }
+
+        ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.beginPath(); ctx.moveTo(mouseX-8,mouseY); ctx.lineTo(mouseX+8,mouseY); ctx.moveTo(mouseX,mouseY-8); ctx.lineTo(mouseX,mouseY+8); ctx.stroke(); drawPixelCircle(mouseX,mouseY,3,'#fff');
+
+        // 作者及工具水印 (比赛进行时右下角半透明显示)
+        if (gameState !== STATE.MENU && gameState !== STATE.GAMEOVER) {
+            ctx.save();
+            ctx.font = '7px "Comic Sans MS", sans-serif';
+            ctx.fillStyle = 'rgba(255,255,255,0.25)';
+            ctx.textAlign = 'right';
+            ctx.fillText('By Yokira | DeepSeek', W-8, H-10);
+            ctx.restore();
+        }
+
+        // UI顶部计分板
+        ctx.save(); ctx.shadowColor='#000'; ctx.shadowBlur=4; ctx.fillStyle='rgba(0,0,0,0.8)'; ctx.fillRect(6,4,110,34); ctx.strokeStyle='#ffdd44'; ctx.lineWidth=2; ctx.strokeRect(6,4,110,34); ctx.font='bold 12px "Comic Sans MS","Verdana",sans-serif'; ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.fillText(`局 ${playerGames}-${aiGames}`,12,18); ctx.fillText(`分 ${getPtDisp(playerPoints,aiPoints)}`,12,33); ctx.font='bold 11px "Comic Sans MS",sans-serif'; ctx.textAlign='right'; ctx.fillText(server==='player'?'你发球':'AI发球',W-10,20); ctx.restore();
+
+        if(gameState===STATE.READY&&readyTimer>0){ ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.fillRect(W/2-70,H/2-20,140,40); ctx.strokeStyle='#ffdd44'; ctx.lineWidth=1.5; ctx.strokeRect(W/2-70,H/2-20,140,40); ctx.font='bold 15px "Comic Sans MS",sans-serif'; ctx.textAlign='center'; ctx.fillStyle='#ffdd44'; ctx.fillText('准备发球...',W/2,H/2+5); } else if(gameState===STATE.READY){ ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.fillRect(W/2-70,H/2-20,140,40); ctx.strokeStyle='#ffdd44'; ctx.lineWidth=1.5; ctx.strokeRect(W/2-70,H/2-20,140,40); ctx.font='bold 15px "Comic Sans MS",sans-serif'; ctx.textAlign='center'; ctx.fillStyle='#ffdd44'; ctx.fillText(server==='player'?'点击左键发球':'AI 发球中...',W/2,H/2+5); } if(gameState===STATE.SCORING){ ctx.fillStyle='rgba(0,0,0,0.7)'; ctx.fillRect(W/2-60,H/2-20,120,40); ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.strokeRect(W/2-60,H/2-20,120,40); ctx.font='bold 15px "Comic Sans MS",sans-serif'; ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.fillText('点击继续',W/2,H/2+5); }
+        if(gameState===STATE.MENU){ ctx.fillStyle='rgba(0,0,0,0.88)'; ctx.fillRect(0,0,W,H); ctx.fillStyle='#f0c040'; ctx.font='bold 28px "Comic Sans MS",sans-serif'; ctx.textAlign='center'; ctx.shadowColor='#000'; ctx.shadowBlur=10; ctx.fillText('AI网球',W/2,110); ctx.font='bold 15px "Comic Sans MS",sans-serif'; ctx.fillStyle='#fff'; ctx.fillText('AI Tennis',W/2,148); ctx.font='14px "Comic Sans MS",sans-serif'; ctx.fillText('点击鼠标 或 回车 开始',W/2,260); ctx.font='12px "Comic Sans MS",sans-serif'; ctx.fillText('左键快球 | 右键切削 | 空格扣杀',W/2,290); ctx.fillStyle='rgba(255,255,255,0.6)'; ctx.font='10px "Comic Sans MS",sans-serif'; ctx.fillText('By Yokira | DeepSeek制作', W/2, 340); ctx.shadowBlur=0; } if(gameState===STATE.GAMEOVER){ ctx.fillStyle='rgba(0,0,0,0.85)'; ctx.fillRect(0,0,W,H); ctx.fillStyle='#f0c040'; ctx.font='bold 26px "Comic Sans MS",sans-serif'; ctx.textAlign='center'; ctx.shadowColor='#000'; ctx.shadowBlur=8; const winner=playerGames>=GAMES_TO_WIN?'🏆 你赢得了比赛！':'AI赢得了比赛'; ctx.fillText(winner,W/2,200); ctx.fillStyle='#fff'; ctx.font='bold 15px "Comic Sans MS",sans-serif'; ctx.fillText('按 R 键重新开始',W/2,260); ctx.fillStyle='rgba(255,255,255,0.6)'; ctx.font='10px "Comic Sans MS",sans-serif'; ctx.fillText('By Yokira | DeepSeek制作', W/2, 300); ctx.shadowBlur=0; } }
+
+        function getCanvasPos(e){ const rect=canvas.getBoundingClientRect(); return {x:(e.clientX-rect.left)*(W/rect.width), y:(e.clientY-rect.top)*(H/rect.height)}; }
+        canvas.addEventListener('mousemove',e=>{ const p=getCanvasPos(e); mouseX=p.x; mouseY=p.y; });
+        canvas.addEventListener('mousedown',e=>{ e.preventDefault(); if(e.button===0){ mouseLeft=true; mouseLeftJust=true; } if(e.button===2){ mouseRight=true; mouseRightJust=true; } mouseClickedThisFrame=true; if(gameState===STATE.MENU) startGame(); if(gameState===STATE.GAMEOVER) restartGame(); });
+        canvas.addEventListener('mouseup',e=>{ if(e.button===0) mouseLeft=false; if(e.button===2) mouseRight=false; });
+        canvas.addEventListener('contextmenu',e=>e.preventDefault());
+        window.addEventListener('keydown',e=>{ if(e.code==='Space'){ e.preventDefault(); if(!spaceDown) spaceJust=true; spaceDown=true; } if(e.code==='KeyR'&&gameState===STATE.GAMEOVER) restartGame(); if(e.code==='Enter'&&gameState===STATE.MENU) startGame(); });
+        window.addEventListener('keyup',e=>{ if(e.code==='Space') spaceDown=false; });
+
+        function startGame(){ AudioManager.init(); playerGames=0; aiGames=0; playerPoints=0; aiPoints=0; server='player'; serveSide='deuce'; skipNextServeSwitch=false; gameState=STATE.READY; resetPositionsForServe(); readyTimer=SERVE_DELAY_FRAMES; particles=[]; artTexts=[]; player.expression='neutral'; ai.expression='neutral'; player.expressionTimer=0; ai.expressionTimer=0; player.moveSlowTimer=0; ai.moveSlowTimer=0; ai.recoveryTimer=0; AudioManager.startBGM(); updateHint('准备发球...'); }
+        function restartGame(){ startGame(); }
+        let lastTime=performance.now();
+        function gameLoop(ts){ let dt=ts-lastTime; lastTime=ts; if(dt>80) dt=16; if(dt<=0) dt=16; update(dt); render(); requestAnimationFrame(gameLoop); }
+        window.addEventListener('load',()=>{ gameState=STATE.MENU; player.x=FIELD.centerX; player.y=FIELD.playerBaseY; ai.x=FIELD.centerX; ai.y=FIELD.aiBaseY; ball.state='idle'; ball.trail=[]; particles=[]; artTexts=[]; prevBallY=NET_Y; player.expression='neutral'; ai.expression='neutral'; player.moveSlowTimer=0; ai.moveSlowTimer=0; ai.recoveryTimer=0; updateHint('🎵 点击开始游戏'); lastTime=performance.now(); requestAnimationFrame(gameLoop); });
+    })();
+</script>
+</body>
+</html>
